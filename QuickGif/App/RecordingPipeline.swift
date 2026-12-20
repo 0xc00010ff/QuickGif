@@ -1,18 +1,6 @@
 import Foundation
 import QuartzCore
 
-struct SavedRecording {
-    let url: URL
-    let byteCount: Int
-    let duration: TimeInterval
-}
-
-enum RecordingOutcome {
-    case saved(SavedRecording)
-    case nothingRecorded
-    case failed(Error)
-}
-
 /// Turns captured frames into a GIF.
 ///
 /// Frames arrive on the recorder's capture queue, pause/stop come from the main
@@ -20,7 +8,8 @@ enum RecordingOutcome {
 /// (time zero, pauses, stop) is shared state, so it sits behind a lock.
 /// All times are host-clock seconds (`CACurrentMediaTime()`), the same clock as
 /// frame presentation times.
-final class RecordingPipeline: @unchecked Sendable {
+final class RecordingPipeline: CapturePipeline, @unchecked Sendable {
+    var format: OutputFormat { .gif }
     let url: URL
     private let limit: TimeInterval?
     private let queue: DispatchQueue
@@ -77,7 +66,7 @@ final class RecordingPipeline: @unchecked Sendable {
         }
     }
 
-    func setPaused(_ paused: Bool, now: TimeInterval = CACurrentMediaTime()) {
+    func setPaused(_ paused: Bool, now: TimeInterval) {
         lock.withLock {
             if paused {
                 if pauseStartedAt == nil { pauseStartedAt = now }
@@ -91,12 +80,12 @@ final class RecordingPipeline: @unchecked Sendable {
     }
 
     /// Recording time so far, excluding pauses; 0 until the first frame arrives.
-    func elapsed(now: TimeInterval = CACurrentMediaTime()) -> TimeInterval {
+    func elapsed(now: TimeInterval) -> TimeInterval {
         lock.withLock { unlockedElapsed(now: now) }
     }
 
     /// Freezes the clock and drops frames after this instant. Returns the final duration.
-    func stop(now: TimeInterval = CACurrentMediaTime()) -> TimeInterval {
+    func stop(now: TimeInterval) -> TimeInterval {
         lock.withLock {
             var elapsed = unlockedElapsed(now: now)
             if let limit { elapsed = min(elapsed, limit) }
@@ -117,7 +106,7 @@ final class RecordingPipeline: @unchecked Sendable {
 
     /// Abandons the recording and removes any partial file.
     /// `wait` returns only once the file is gone, so the same URL can be reused at once.
-    func discard(wait: Bool = false) {
+    func discard(wait: Bool) {
         lock.withLock { stopElapsed = 0 }
         if wait {
             queue.sync { discardOnQueue() }
@@ -157,7 +146,7 @@ final class RecordingPipeline: @unchecked Sendable {
             return .nothingRecorded
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? encoder.stats.bytesWritten
-        return .saved(SavedRecording(url: url, byteCount: size, duration: end))
+        return .saved(SavedRecording(url: url, format: .gif, byteCount: size, duration: end))
     }
 
     private func removeOutput() {

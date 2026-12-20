@@ -5,3 +5,5 @@ xcuserdata/
 .DS_Store
 *.gif
 !docs/*.gif
+Vendor/LAME/.build/
+Vendor/LAME/.swiftpm/

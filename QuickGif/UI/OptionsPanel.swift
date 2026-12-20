@@ -10,15 +10,23 @@ final class OptionsModel {
     @ObservationIgnored var onChooseFolder: () -> Void = {}
     @ObservationIgnored var onSelectEntireScreen: () -> Void = {}
     @ObservationIgnored var onClearSelection: () -> Void = {}
+    /// Shows the microphone prompt with the overlays out of the way; calls back with the answer.
+    @ObservationIgnored var onRequestMicrophone: (@escaping (Bool) -> Void) -> Void = { $0(false) }
+    /// The microphone note's Open Settings…: System Settings would open under the overlays.
+    @ObservationIgnored var onOpenMicrophoneSettings: () -> Void = {}
 }
 
 /// Borderless panel under the selection. It can become key so its text fields work,
 /// but only when a control needs it, so the overlay keeps keyboard focus otherwise.
 /// It follows the selection until the user drags it somewhere; then it stays put.
 final class OptionsPanel: NSPanel {
-    private let model: OptionsModel
+    let model: OptionsModel
     /// Where `place` last put the panel; a different origin means the user dragged it.
     private var placedOrigin: NSPoint?
+    /// The selection `place` last followed, to re-place the panel when it grows or shrinks.
+    private var anchor: (rect: CGRect, screenFrame: CGRect)?
+    private var lastHeight: CGFloat = 0
+    private var placedTopLeft: NSPoint?
 
     init(model: OptionsModel) {
         self.model = model
@@ -28,8 +36,27 @@ final class OptionsPanel: NSPanel {
         becomesKeyOnlyIfNeeded = true
         isMovableByWindowBackground = true
         let hosting = FirstMouseHostingView(rootView: OptionsView(model: model, prefs: Preferences.shared))
+        // The Sound row comes and goes with the format; the window follows the content size.
+        hosting.sizingOptions = .standardBounds
         contentView = hosting
         setContentSize(hosting.fittingSize)
+        lastHeight = frame.height
+        NotificationCenter.default.addObserver(self, selector: #selector(didResize), name: NSWindow.didResizeNotification, object: self)
+    }
+
+    /// The Sound row came or went. Not dragged: put the panel back under (or over) the
+    /// selection. Dragged: leave it; the hosting view resizes it about its top edge.
+    @objc private func didResize(_ note: Notification) {
+        guard frame.height != lastHeight else { return }
+        lastHeight = frame.height
+        guard let placed = placedOrigin, let anchor else { return }
+        // A resize moves either the origin or the top-left corner, never both: if one of
+        // them is still where `place` put it, the user has not dragged the panel.
+        let topLeft = NSPoint(x: frame.minX, y: frame.maxY)
+        if frame.origin == placed || topLeft == placedTopLeft {
+            placedOrigin = nil
+            place(near: anchor.rect, on: anchor.screenFrame)
+        }
     }
 
     override var canBecomeKey: Bool { true }
@@ -51,12 +78,17 @@ final class OptionsPanel: NSPanel {
     }
 
     /// Lets the next `place` move the panel again (a new selection was drawn).
-    func resetPlacement() { placedOrigin = nil }
+    func resetPlacement() {
+        placedOrigin = nil
+        placedTopLeft = nil
+    }
 
     /// Centered under `rect` (12 pt gap); above it if that leaves the screen; inside its bottom otherwise.
     /// Does nothing once the user has dragged the panel.
     func place(near rect: CGRect, on screenFrame: CGRect) {
-        if let placedOrigin, frame.origin != placedOrigin { return }
+        anchor = (rect, screenFrame)
+        if let placedOrigin, frame.origin != placedOrigin,
+           NSPoint(x: frame.minX, y: frame.maxY) != placedTopLeft { return }
         let size = frame.size
         let gap: CGFloat = 12, margin: CGFloat = 8
         let x = min(max(rect.midX - size.width / 2, screenFrame.minX + margin), screenFrame.maxX - size.width - margin)
@@ -67,211 +99,99 @@ final class OptionsPanel: NSPanel {
         }
         setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         placedOrigin = frame.origin
+        placedTopLeft = NSPoint(x: frame.minX, y: frame.maxY)
     }
-}
-
-private enum TimerChoice: Hashable {
-    case preset(MaxDuration)
-    case custom
 }
 
 struct OptionsView: View {
     let model: OptionsModel
     @Bindable var prefs: Preferences
+    var access = MicrophoneAccess.shared
 
-    private static let customSecondsKey = "QuickGif.CustomTimerSeconds"
-    @AppStorage(OptionsView.customSecondsKey) private var customSeconds = 45
-    @State private var customSelected: Bool
-    @State private var customText: String
-    @FocusState private var customFocused: Bool
-
-    init(model: OptionsModel, prefs: Preferences) {
-        self.model = model
-        self.prefs = prefs
-        let duration = prefs.options.maxDuration
-        let remembered = UserDefaults.standard.object(forKey: OptionsView.customSecondsKey) as? Int ?? 45
-        _customSelected = State(initialValue: !duration.isPreset)
-        _customText = State(initialValue: String(duration.isPreset ? remembered : duration.seconds ?? remembered))
-    }
+    private var format: OutputFormat { prefs.options.videoFormat }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            startRow
+            StartRow(prefs: prefs, onStart: model.onStart)
             Divider()
-            timerRow
-            outputRow
             formatRow
+            if format == .mp4 {
+                SoundRow(sources: $prefs.options.mp4Audio, access: access,
+                         requestMicrophone: model.onRequestMicrophone,
+                         openSettings: model.onOpenMicrophoneSettings)
+            }
+            TimerRow(prefs: prefs)
+            SaveRow(prefs: prefs, format: format, onChooseFolder: model.onChooseFolder)
         }
         .padding(16)
         .frame(width: 540)
         .background(VisualEffectBackground(material: .popover, cornerRadius: 12))
     }
 
-    private var startRow: some View {
+    /// Format [GIF|MP4] · FPS · Size, showing and editing the chosen format's own values.
+    private var formatRow: some View {
         HStack(spacing: 8) {
-            Button { model.onStart(.now) } label: {
-                Label("Record", systemImage: "record.circle")
-                    .padding(.horizontal, 4)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .controlSize(.large)
-            .help("Start recording now (Return)")
-
-            Toggle("Review before saving", isOn: $prefs.options.reviewBeforeSaving)
-                .toggleStyle(.checkbox)
-                .fixedSize()
-                .padding(.leading, 4)
-                .help("After Stop, trim the GIF before it is saved")
-
-            Spacer(minLength: 16)
-
-            Text("Delay").foregroundStyle(.secondary)
-            ForEach(StartDelay.allCases.filter { $0 != .now }) { delay in
-                Button(delay.label) { model.onStart(delay) }
-                    .help("Start recording in \(delay.rawValue) seconds")
-            }
-        }
-    }
-
-    private var timerRow: some View {
-        HStack(spacing: 8) {
-            rowLabel("Timer")
-            Picker("Timer", selection: timerChoice) {
-                ForEach(MaxDuration.presets, id: \.self) { Text($0.label).tag(TimerChoice.preset($0)) }
-                Text("Custom").tag(TimerChoice.custom)
+            OptionsRowLabel("Format")
+            Picker("Format", selection: $prefs.options.videoFormat) {
+                ForEach(OutputFormat.videoFormats) { Text($0.displayName).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Stop recording automatically")
+            .help("GIF plays anywhere and loops; MP4 is smaller, smoother and can have sound")
 
-            if customSelected {
-                TextField("Seconds", text: $customText)
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 52)
-                    .focused($customFocused)
-                    .onChange(of: customText) { applyCustomText() }
-                    .onChange(of: customFocused) { if !customFocused { customText = String(customSeconds) } }
-                Text("sec").foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var outputRow: some View {
-        HStack(spacing: 8) {
-            rowLabel("Save to")
-            Menu {
-                ForEach(Self.standardFolders, id: \.self) { url in
-                    Button { prefs.options.saveDirectory = url } label: { folderLabel(url) }
+            Text("FPS").foregroundStyle(.secondary).fixedSize().padding(.leading, 8)
+            Picker("FPS", selection: fps) {
+                ForEach(format == .mp4 ? RecordingOptions.mp4FPSChoices : RecordingOptions.fpsChoices, id: \.self) {
+                    Text("\($0)").tag($0)
                 }
-                Divider()
-                Button("Choose…") { model.onChooseFolder() }
-            } label: {
-                folderLabel(prefs.options.saveDirectory)
-            }
-            .fixedSize()
-            .help(prefs.options.saveDirectory.path)
-
-            Text("Name").foregroundStyle(.secondary).padding(.leading, 8)
-            TextField(RecordingOptions.autoFileName(), text: $prefs.options.fileName)
-                .textFieldStyle(.roundedBorder)
-                .labelsHidden()
-            Text(".gif").foregroundStyle(.secondary)
-        }
-    }
-
-    private var formatRow: some View {
-        HStack(spacing: 8) {
-            rowLabel("FPS")
-            Picker("FPS", selection: $prefs.options.fps) {
-                ForEach(RecordingOptions.fpsChoices, id: \.self) { Text("\($0)").tag($0) }
             }
             .labelsHidden()
             .fixedSize()
             .help("Frames per second")
 
-            Text("Size").foregroundStyle(.secondary).padding(.leading, 8)
-            Picker("Size", selection: $prefs.options.scale) {
+            Text("Size").foregroundStyle(.secondary).fixedSize().padding(.leading, 8)
+            Picker("Size", selection: scale) {
                 ForEach(CaptureScale.allCases) { Text($0.label).tag($0) }
             }
             .labelsHidden()
             .fixedSize()
             .help("1x keeps files small; Retina captures every pixel")
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            if let region = model.region {
-                if region.rect == region.screenFrame {
-                    Button { model.onClearSelection() } label: {
-                        Label("Reset Selection", systemImage: "rectangle.dashed")
-                    }
-                    .fixedSize()
-                    .help("Clear the selection and drag a new area (Delete)")
-                } else {
-                    Button { model.onSelectEntireScreen() } label: {
-                        Label("Entire Screen", systemImage: "display")
-                    }
-                    .fixedSize()
-                    .help("Select the entire screen (⌘A)")
-                }
-
-                let size = region.pixelSize(for: prefs.options.scale)
-                Text("\(size.width) × \(size.height) px")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+            if let region = model.region { selectionMenu(region) }
         }
     }
 
-    private func rowLabel(_ text: String) -> some View {
-        Text(text)
-            .foregroundStyle(.secondary)
-            .frame(width: 52, alignment: .leading)
-    }
-
-    private var timerChoice: Binding<TimerChoice> {
-        Binding(
-            get: { customSelected ? .custom : .preset(prefs.options.maxDuration) },
-            set: { choice in
-                switch choice {
-                case .preset(let duration):
-                    customSelected = false
-                    prefs.options.maxDuration = duration
-                case .custom:
-                    customSelected = true
-                    customText = String(customSeconds)
-                    prefs.options.maxDuration = .seconds(customSeconds)
-                }
-            }
-        )
-    }
-
-    /// Applies the typed value live (clamped), so Return can start right away.
-    private func applyCustomText() {
-        guard let value = Int(customText.trimmingCharacters(in: .whitespaces)), value > 0 else { return }
-        customSeconds = min(max(value, 1), 3600)
-        prefs.options.maxDuration = .seconds(customSeconds)
-    }
-
-    private func folderLabel(_ url: URL) -> some View {
-        Label {
-            Text(FileManager.default.displayName(atPath: url.path))
-        } icon: {
-            Image(nsImage: Self.icon(for: url))
+    /// The recording's pixel size. It doubles as the menu for the selection itself
+    /// (Entire Screen, Reset Selection): there is no room in the row for buttons too.
+    private func selectionMenu(_ region: CaptureRegion) -> some View {
+        let size = region.pixelSize(for: prefs.options.scale(for: format))
+        let isEntireScreen = region.rect == region.screenFrame
+        return Menu {
+            Button("Entire Screen") { model.onSelectEntireScreen() }
+                .keyboardShortcut("a", modifiers: .command)
+                .disabled(isEntireScreen)
+            Button("Reset Selection") { model.onClearSelection() }
+                .keyboardShortcut(.delete, modifiers: [])
+        } label: {
+            Text("\(size.width) × \(size.height) px")
+                .monospacedDigit()
         }
-        .labelStyle(.titleAndIcon)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .foregroundStyle(.secondary)
+        .fixedSize()
+        .help("Size of the recording in pixels. Click to select the entire screen (⌘A) or draw a new area (Delete).")
+        .accessibilityLabel("Recording size \(size.width) by \(size.height) pixels")
     }
 
-    private static let standardFolders: [URL] = [
-        FileManager.SearchPathDirectory.desktopDirectory, .downloadsDirectory, .picturesDirectory, .moviesDirectory,
-    ].compactMap { FileManager.default.urls(for: $0, in: .userDomainMask).first }
+    private var fps: Binding<Int> {
+        format == .mp4 ? $prefs.options.mp4FPS : $prefs.options.fps
+    }
 
-    private static func icon(for url: URL) -> NSImage {
-        let image = NSWorkspace.shared.icon(forFile: url.path).copy() as! NSImage
-        image.size = NSSize(width: 16, height: 16)
-        return image
+    private var scale: Binding<CaptureScale> {
+        format == .mp4 ? $prefs.options.mp4Scale : $prefs.options.scale
     }
 }

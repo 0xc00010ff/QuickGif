@@ -57,18 +57,19 @@ final class ReviewFrameSource: @unchecked Sendable {
     }
 
     /// Makes one thumbnail, at most `pixelHeight` tall, per frame index, off the main thread.
+    /// Always completes, with fewer images (or none) for frames that can’t be read.
     func thumbnails(of indices: [Int], pixelHeight: Int, completion: @escaping @MainActor ([CGImage]) -> Void) {
         let url = self.url
         DispatchQueue.global(qos: .utility).async {
             // A separate source, so thumbnails never wait behind (or delay) preview frames.
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
-            else { return }
             var images: [CGImage] = []
-            for index in indices {
-                autoreleasepool {
-                    guard let full = CGImageSourceCreateImageAtIndex(source, index, nil) else { return }
-                    let scale = min(1, Double(pixelHeight) / Double(full.height))
-                    if let image = Self.scaled(full, by: scale) { images.append(image) }
+            if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+                for index in indices {
+                    autoreleasepool {
+                        guard let full = CGImageSourceCreateImageAtIndex(source, index, nil) else { return }
+                        let scale = min(1, Double(pixelHeight) / Double(full.height))
+                        if let image = Self.scaled(full, by: scale) { images.append(image) }
+                    }
                 }
             }
             DispatchQueue.main.async { MainActor.assumeIsolated { completion(images) } }

@@ -7,6 +7,7 @@ import SwiftUI
 final class StartPalette: NSPanel {
     var onSelectArea: () -> Void = {}
     var onEntireScreen: () -> Void = {}
+    var onAudioOnly: () -> Void = {}
     var onClose: () -> Void = {}
 
     private static let autosaveName = "QuickGif.StartPalette"
@@ -27,14 +28,23 @@ final class StartPalette: NSPanel {
         let view = StartPaletteView(
             selectArea: { [weak self] in self?.onSelectArea() },
             entireScreen: { [weak self] in self?.onEntireScreen() },
+            audioOnly: { [weak self] in self?.onAudioOnly() },
             close: { [weak self] in self?.onClose() }
         )
         let hosting = FirstMouseHostingView(rootView: view)
         contentView = hosting
-        setContentSize(hosting.fittingSize)
+        let size = hosting.fittingSize
+        setContentSize(size)
 
         // Where the user last dragged it; otherwise bottom center, above the Dock.
-        if !setFrameUsingName(Self.autosaveName) { placeDefault() }
+        if setFrameUsingName(Self.autosaveName) {
+            // Keep the saved spot, not a saved size: the buttons may have changed since.
+            let saved = frame
+            setFrame(NSRect(x: (saved.midX - size.width / 2).rounded(), y: saved.minY,
+                            width: size.width, height: size.height), display: false)
+        } else {
+            placeDefault()
+        }
         setFrameAutosaveName(Self.autosaveName)
     }
 
@@ -61,6 +71,7 @@ final class StartPalette: NSPanel {
 private struct StartPaletteView: View {
     let selectArea: () -> Void
     let entireScreen: () -> Void
+    let audioOnly: () -> Void
     let close: () -> Void
 
     var body: some View {
@@ -83,6 +94,8 @@ private struct StartPaletteView: View {
                 .help("Drag a box around what to record")
             PaletteButton(title: "Entire Screen", symbol: "display", action: entireScreen)
                 .help("Record the whole screen")
+            PaletteButton(title: "Audio Only", symbol: "waveform", action: audioOnly)
+                .help("Record sound without the screen")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

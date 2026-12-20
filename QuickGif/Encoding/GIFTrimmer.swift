@@ -139,7 +139,7 @@ enum GIFTrimmer {
             progress?(1)
         }
         let size = (try? fm.attributesOfItem(atPath: saved.path)[.size] as? Int) ?? 0
-        return SavedRecording(url: saved, byteCount: size, duration: duration)
+        return SavedRecording(url: saved, format: .gif, byteCount: size, duration: duration)
     }
 }
 

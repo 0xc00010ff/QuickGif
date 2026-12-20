@@ -5,6 +5,9 @@ import AppKit
 final class SelectionOverlayController: SelectionViewDelegate {
     /// Called when the user asks to record the current selection.
     var onStart: ((CaptureRegion, StartDelay) -> Void)?
+    /// The microphone note's Open Settings… was clicked: the selection must end first,
+    /// or System Settings opens hidden under the overlays.
+    var onOpenMicrophoneSettings: (() -> Void)?
 
     private var windows: [SelectionOverlayWindow] = []
     private let model = OptionsModel()
@@ -21,6 +24,15 @@ final class SelectionOverlayController: SelectionViewDelegate {
         }
         model.onSelectEntireScreen = { [weak self] in self?.selectEntireScreen() }
         model.onClearSelection = { [weak self] in self?.clearSelection() }
+        model.onOpenMicrophoneSettings = { [weak self] in
+            // Let the click finish before the panel that holds the link is torn down.
+            Task { @MainActor in self?.onOpenMicrophoneSettings?() }
+        }
+        model.onRequestMicrophone = { [weak self] answer in
+            guard let self else { return answer(false) }
+            // Let the checkbox click finish before the overlays step aside.
+            Task { @MainActor in self.requestMicrophone(answer) }
+        }
     }
 
     var currentRegion: CaptureRegion? {
@@ -146,25 +158,37 @@ final class SelectionOverlayController: SelectionViewDelegate {
 
     private func chooseFolder() {
         guard !windows.isEmpty else { return }
-        let openPanel = NSOpenPanel()
-        openPanel.canChooseDirectories = true
-        openPanel.canChooseFiles = false
-        openPanel.canCreateDirectories = true
-        openPanel.allowsMultipleSelection = false
-        openPanel.prompt = "Choose"
-        openPanel.message = "Choose where QuickGif saves recordings."
-        openPanel.directoryURL = Preferences.shared.options.saveDirectory
+        stepAside()
+        SaveFolderPanel.run()
+        stepBack()
+    }
 
-        // The overlays sit at screen-saver level and would cover the open panel.
+    /// Asks for microphone access. The system prompt would be hidden under the overlays.
+    private func requestMicrophone(_ answer: @escaping (Bool) -> Void) {
+        guard !windows.isEmpty else { return answer(false) }
+        stepAside()
+        Task { @MainActor [weak self] in
+            let granted = await MicrophonePermission.request()
+            self?.stepBack()
+            answer(granted)
+        }
+    }
+
+    /// The overlays sit at screen-saver level and would cover a system panel or prompt.
+    private func stepAside() {
+        panel.endEditing()
         panel.orderOut(nil)
         windows.forEach { $0.orderOut(nil) }
-        if openPanel.runModal() == .OK, let url = openPanel.url {
-            Preferences.shared.options.saveDirectory = url
-        }
+    }
+
+    private func stepBack() {
         guard !windows.isEmpty else { return }
         windows.forEach { $0.orderFrontRegardless() }
         NSApp.activate()
         (activeView?.window ?? windows.first)?.makeKeyAndOrderFront(nil)
         updatePanel()
     }
+
+    /// True while the overlays have stepped aside for a prompt (no keys are handled then).
+    var isAside: Bool { !windows.isEmpty && !windows.contains { $0.isVisible } }
 }

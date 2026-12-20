@@ -6,6 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let session = SessionController()
 
     static func main() {
+        #if DEBUG
+        SelfTest.runIfRequested()
+        #endif
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -19,7 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if session.state == .idle || session.state == .reviewing { session.showPalette() }
+        // Opens the palette, or brings forward whatever is in progress.
+        session.showPalette()
         return false
     }
 
@@ -41,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         } else {
             menu.addItem(withTitle: "Select Area", action: #selector(selectArea(_:)), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Entire Screen", action: #selector(entireScreen(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Audio Only", action: #selector(audioOnly(_:)), keyEquivalent: "").target = self
         }
         return menu
     }
@@ -60,6 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         session.beginSelection(entireScreen: true)
     }
 
+    @objc private func audioOnly(_ sender: Any?) {
+        session.beginAudioOnly()
+    }
+
     @objc private func stopRecording(_ sender: Any?) {
         session.stopRecording()
     }
@@ -67,8 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(stopRecording(_:)): return session.isRecording
-        case #selector(newRecording(_:)): return session.state == .idle || session.state == .reviewing
-        case #selector(selectArea(_:)), #selector(entireScreen(_:)): return session.state == .idle
+        case #selector(newRecording(_:)):
+            return [.idle, .reviewing, .choosingAudio].contains(session.state)
+        case #selector(selectArea(_:)), #selector(entireScreen(_:)), #selector(audioOnly(_:)):
+            return session.state == .idle
         default: return true
         }
     }
